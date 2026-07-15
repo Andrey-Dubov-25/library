@@ -1,117 +1,175 @@
+from django.db import transaction
 from django.shortcuts import render
 
 from books.models import Library, Stock
 from collections import defaultdict
 
+from . import constants
 
-libraries = list(Library.objects.all())
-
-# Считаем свободное место для каждой
-lib_free_space = {}
-for lib in libraries:
-    free = lib.capacity - lib.fullness
-    lib_free_space[lib] = free
-    print(f"{lib.name}: занято {lib.fullness}/{lib.capacity}, свободно = {free}")
-
-
-# Группируем остатки по книгам
-book_stocks = defaultdict(list)
-
-stocks = Stock.objects.select_related('library', 'book').all()
-for s in stocks:
-    book_stocks[s.book].append({
-        'library': s.library,
-        'quantity': s.quantity
-    })
-
-# Проверим, сколько книг мы нашли
-print(f"Всего книг в учёте: {len(book_stocks)}")
 
 def build_rebalance_plan(
-    book_stocks,
-    library_free_space,
-    min_excess=15,
-    move_amount=10,
-    min_free_to_accept=5
-):
+        stocks: list[Stock],
+        libraries: list[Library],
+        min_excess: int = constants.MIN_EXCESS_FOR_SENDER,
+        move_amount: int = constants.MOVE_AMOUNT_MIN,
+        min_free_space_for_accept: int = constants.MIN_FREE_SPACE_FOR_ACCEPT,
+        max_quantity_for_receiver: int = constants.MAX_QUANTITY_FOR_RECEIVER,
+        max_free_space_to_skip: int = constants.MAX_FREE_SPACE_TO_SKIP,
+        max_quantity_for_middle_zone: int = (
+            constants.MAX_QUANTITY_FOR_MIDDLE_ZONE
+        )
+    ) -> list[dict]:
     """
-    Возвращает список действий по перераспределению в виде:
-    {
-        'book': <книга>
-        'from_library': <библиотека-отправитель>,
-        'to_library': <библиотека-получатель>
-        'amount': <сколько перевезти>
-    }
+    Создает план перераспределения книг между библиотеками.
+
+    Алгоритм проходит по каждой книге и пытается выровнять остатки:
+    - Находит библиотеки-«доноры»: у них книг больше порога min_excess.
+    - Ищет библиотеки-«получатели»: у них есть свободное место и они не
+    переполнены.
+    - Предлагает перевезти фиксированный объём move_amount.
 
     Параметры:
-        - book_stocks: dict {book: [{library, quantity}]
-        - library_free_space: dict {library: free_space}
-        - min_excess: минимальное количество, чтобы считать наличие книги
-        избыточным
-        - move_amount: минимальное количество для перемещения
-        - min_free_to_accept: минимальное количество свободного места в
-        библиотеке
+        stocks (list[Stock]): остатки книг по библиотекам (объекты Stock).
+        libraries (list[Library]): список всех библиотек.
+
+        min_excess (int): минимальное количество книг, при котором библиотека
+        считается «донором». Если книг меньше — не трогаем.
+
+        move_amount (int): минимальный размер одной перевозки.
+
+        min_free_space_for_accept (int): сколько свободного места должно быть
+        у библиотеки-получателя, чтобы рассматривать её как получателя.
+
+        max_quantity_for_receiver (int): лимит на количество книг у получателя.
+
+        max_free_space_to_skip (int): максимум свободного места у донора.
+
+        max_quantity_for_middle_zone (int): порог «середины». Если у библиотеки
+        книг меньше  — считаем её средней и не трогаем как донора.                                 
+
+    Возвращает:
+        list[dict]:
+            {
+                "book": <объект Book>,
+                "from_library": <объект Library (отправитель)>,
+                "to_library": <объект Library (получатель)>,
+                "amount": <int (сколько перевезти)>
+            }
     """
     plan = []
 
-    for book, entries in book_stocks:
+    # Группируем остатки по книгам
+    book_stocks = defaultdict(list)
+
+    for stock in stocks:
+        result = {
+            'library': stock.library,
+            'quantity': stock.quantity
+        }
+        book_stocks[stock.book].append(result)
+
+    # Считаем свободное место по библиотекам
+    library_free_space = {
+        library: library.capacity - library.fullness for library in libraries
+    }
+
+    for book, entries in book_stocks.items():
+        # Сортируем библиотеки по количеству книг (убывание)
         entries_sorted = sorted(
-            entries, key=lambda x: x['quantity'], reverse=True
+            entries,
+            key=lambda x: x['quantity'],
+            reverse=True
         )
+
+        # Словарь для быстрого доступа к текущему количеству по библиотеке
+        quantity_library = {
+            entry['library']: entry['quantity'] for entry in entries_sorted
+        }
 
         for entry in entries_sorted:
             library = entry['library']
-            quantity = entry['quantity']
+            quantity = quantity_library[library]
 
+            # Правило: минимальный избыток, чтобы быть отправителем
             if quantity < min_excess:
                 continue
 
             free_here = library_free_space.get(library, 0)
 
-            if free_here > 10 and quantity < 20:
+            # Эвристика: не трогаем «средние» библиотеки
+            if (
+                free_here > max_free_space_to_skip
+                and quantity < max_quantity_for_middle_zone
+            ):
                 continue
 
-            for candidates in entries_sorted:
-                target_library = candidates['library']
-                target_quantity = candidates['quantity']
+            # Ищем подходящего получателя
+            for candidate in entries_sorted:
+                target_library = candidate['library']
 
-                if target_library == candidates:
+                if target_library == library:
                     continue
+            
+                target_quantity = quantity_library[target_library]
 
                 target_free = library_free_space.get(target_library, 0)
 
-                if target_free < min_free_to_accept:
-                    continue
-
-                if target_quantity > 10:
+                # Правило: минимум свободного места у получателя
+                if (
+                    target_free < min_free_space_for_accept
+                    or target_free < move_amount
+                    or target_quantity > max_quantity_for_receiver
+                ):
                     continue
 
                 can_move = min(move_amount, quantity, target_free)
 
-                if can_move <= 0:
-                    continue
+                if can_move > 0:
 
-                result = {
-                    'book': book,
-                    'fom_library': library,
-                    'to_library': target_library,
-                    'amount': can_move
-                }
+                    result = {
+                        'book': book,
+                        'from_library': library,
+                        'to_library': target_library,
+                        'amount': can_move
+                    }
 
-                plan.append(result)
-                entry['quantity'] -= can_move
+                    plan.append(result)
 
-                for el in entries_sorted:
-
-                    if el['library'] == target_library:
-                        el['library'] += can_move
-
-                break
+                    quantity_library[library] -= can_move
+                    quantity_library[target_library] += can_move
 
     return plan
 
 
-def apply_rebalance_plan(plan):
+@transaction.atomic
+def apply_rebalance_plan(plan: list[dict]) -> None:
+    """
+    Применяет план перераспределения к базе данных в рамках одной транзакции.
+
+    Для каждого действия из плана:
+      - Уменьшает quantity у Stock отправителя.
+      - Увеличивает quantity у Stock получателя (создаёт запись, если её не 
+      было).
+      - Корректирует fullness у обеих библиотек.
+
+    Параметр:
+        plan (list[dict]): список действий, полученный от build_rebalance_plan.
+        Каждый элемент — это:
+            {
+                "book": <Book>,
+                "from_library": <Library>,
+                "to_library": <Library>,
+                "amount": <int>
+            }
+
+    Действия:
+        - Обновляет таблицы Stock и Library.
+        - Гарантирует целостность: либо применяются все изменения, либо ни одно
+        (@transaction.atomic).
+    """
+    stocks_to_update = []
+    stocks_to_create = []
+    libraries_to_update = {}
 
     for action in plan:
         book = action['book']
@@ -121,16 +179,27 @@ def apply_rebalance_plan(plan):
 
         stock_from = Stock.objects.get(library=from_library, book=book)
         stock_from.quantity -= amount
-        stock_from.save()
+        stocks_to_update.append(stock_from)
 
-        stock_to, _ = Stock.objects.get_or_create(
+        stock_to, created = Stock.objects.get_or_create(
             library=to_library, book=book
         )
-        stock_to += amount
-        stock_to.save()
+        stock_to.quantity += amount
 
-        from_library.fullness -= amount
-        from_library.save()
+        (stocks_to_create if created else stocks_to_update).append(stock_to)
 
-        to_library.fullness += amount
-        to_library.save()
+        libraries_to_update.setdefault(
+            from_library.id, from_library
+        ).fullness -= amount
+        libraries_to_update.setdefault(
+            to_library.id, to_library
+        ).fullness += amount
+
+    if stocks_to_create:
+        Stock.objects.bulk_create(stocks_to_create)
+
+    if stocks_to_update:
+        Stock.objects.bulk_update(stocks_to_update, ['quantity'])
+
+    if libraries_to_update:
+        Library.objects.bulk_update(libraries_to_update.values(), ['fullness'])
