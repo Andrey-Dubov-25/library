@@ -87,7 +87,12 @@ class Stock(models.Model):
     class Meta:
         verbose_name = 'книга в библиотеке'
         verbose_name_plural = 'Книги в библиотеке'
-        unique_together = ('library', 'book')
+        constraints = [
+            models.UniqueConstraint(
+                fields=('library', 'book'),
+                name='unique_library_book_stock'
+            )
+        ]
 
     def __str__(self):
         """Возвращает строковое представление."""

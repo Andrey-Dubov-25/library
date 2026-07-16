@@ -46,8 +46,10 @@ class RebalanceSerializer(serializers.Serializer):
       - from_library — имя библиотеки-отправителя
       - to_library — имя библиотеки-получателя
       - amount — сколько книг нужно перевезти
+      - reason — причины ребалансировки
     """
-    book = serializers.CharField(source='book.title')
-    from_library = serializers.CharField(source='from_library.name')
-    to_library = serializers.CharField(source='to_library.name')
+    book = serializers.CharField()
+    from_library = serializers.CharField()
+    to_library = serializers.CharField()
     amount = serializers.IntegerField()
+    reason = serializers.CharField()

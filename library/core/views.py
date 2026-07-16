@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.shortcuts import render
+
 
 from books.models import Library, Stock
 from collections import defaultdict
@@ -18,7 +18,7 @@ def build_rebalance_plan(
         max_quantity_for_middle_zone: int = (
             constants.MAX_QUANTITY_FOR_MIDDLE_ZONE
         )
-    ) -> list[dict]:
+) -> list[dict]:
     """
     Создает план перераспределения книг между библиотеками.
 
@@ -45,7 +45,7 @@ def build_rebalance_plan(
         max_free_space_to_skip (int): максимум свободного места у донора.
 
         max_quantity_for_middle_zone (int): порог «середины». Если у библиотеки
-        книг меньше  — считаем её средней и не трогаем как донора.                                 
+        книг меньше  — считаем её средней и не трогаем как донора.
 
     Возвращает:
         list[dict]:
@@ -109,7 +109,7 @@ def build_rebalance_plan(
 
                 if target_library == library:
                     continue
-            
+
                 target_quantity = quantity_library[target_library]
 
                 target_free = library_free_space.get(target_library, 0)
@@ -130,7 +130,11 @@ def build_rebalance_plan(
                         'book': book,
                         'from_library': library,
                         'to_library': target_library,
-                        'amount': can_move
+                        'amount': can_move,
+                        'reason': (
+                            f"Избыток у отправителя: {quantity} шт., "
+                            f"свободное место у получателя: {target_free} шт."
+                        ),
                     }
 
                     plan.append(result)
@@ -148,7 +152,7 @@ def apply_rebalance_plan(plan: list[dict]) -> None:
 
     Для каждого действия из плана:
       - Уменьшает quantity у Stock отправителя.
-      - Увеличивает quantity у Stock получателя (создаёт запись, если её не 
+      - Увеличивает quantity у Stock получателя (создаёт запись, если её не
       было).
       - Корректирует fullness у обеих библиотек.
 
