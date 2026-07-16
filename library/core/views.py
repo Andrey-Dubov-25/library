@@ -58,7 +58,6 @@ def build_rebalance_plan(
     """
     plan = []
 
-    # Группируем остатки по книгам
     book_stocks = defaultdict(list)
 
     for stock in stocks:
@@ -68,20 +67,17 @@ def build_rebalance_plan(
         }
         book_stocks[stock.book].append(result)
 
-    # Считаем свободное место по библиотекам
     library_free_space = {
         library: library.capacity - library.fullness for library in libraries
     }
 
     for book, entries in book_stocks.items():
-        # Сортируем библиотеки по количеству книг (убывание)
         entries_sorted = sorted(
             entries,
             key=lambda x: x['quantity'],
             reverse=True
         )
 
-        # Словарь для быстрого доступа к текущему количеству по библиотеке
         quantity_library = {
             entry['library']: entry['quantity'] for entry in entries_sorted
         }
@@ -90,20 +86,17 @@ def build_rebalance_plan(
             library = entry['library']
             quantity = quantity_library[library]
 
-            # Правило: минимальный избыток, чтобы быть отправителем
             if quantity < min_excess:
                 continue
 
             free_here = library_free_space.get(library, 0)
 
-            # Эвристика: не трогаем «средние» библиотеки
             if (
                 free_here > max_free_space_to_skip
                 and quantity < max_quantity_for_middle_zone
             ):
                 continue
 
-            # Ищем подходящего получателя
             for candidate in entries_sorted:
                 target_library = candidate['library']
 
@@ -114,7 +107,6 @@ def build_rebalance_plan(
 
                 target_free = library_free_space.get(target_library, 0)
 
-                # Правило: минимум свободного места у получателя
                 if (
                     target_free < min_free_space_for_accept
                     or target_free < move_amount
