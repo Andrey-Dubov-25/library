@@ -53,7 +53,8 @@ def build_rebalance_plan(
                 "book": <объект Book>,
                 "from_library": <объект Library (отправитель)>,
                 "to_library": <объект Library (получатель)>,
-                "amount": <int (сколько перевезти)>
+                "amount": <int (сколько перевезти)>,
+                "reason": <причина ребалансировки>
             }
     """
     plan = []
